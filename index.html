@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SPC → SFC ROM コンバータ</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f5f5f2;--fg:#1c1c1a;--mut:#6a6a64;--card:#fff;--bd:#d8d8d0;--ac:#1d5fd1;--acf:#fff;--ok:#18794e;--er:#c0392b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151514;--fg:#ececE8;--mut:#9a9a92;--card:#1f1f1d;--bd:#3a3a36;--ac:#6ea0ff;--acf:#0b1220;--ok:#4cc38a;--er:#ff7b6b;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#151514;--fg:#ececE8;--mut:#9a9a92;--card:#1f1f1d;--bd:#3a3a36;--ac:#6ea0ff;--acf:#0b1220;--ok:#4cc38a;--er:#ff7b6b;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 system-ui,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif}
+main{max-width:720px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:1.4rem;margin:0 0 4px}p.s{color:var(--mut);margin:0 0 20px}
+#drop{border:2px dashed var(--bd);border-radius:12px;background:var(--card);padding:32px 16px;text-align:center;cursor:pointer}
+#drop.on{border-color:var(--ac)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-top:16px}
+dl{display:grid;grid-template-columns:8em 1fr;gap:4px 12px;margin:0}dt{color:var(--mut)}dd{margin:0;word-break:break-all}
+code,.m{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em}
+button,a.b{display:inline-block;background:var(--ac);color:var(--acf);border:0;border-radius:8px;padding:10px 18px;font:inherit;font-weight:600;text-decoration:none;cursor:pointer;margin-top:12px}
+#msg.er{color:var(--er)}#msg.ok{color:var(--ok)}
+details{margin-top:16px;color:var(--mut)}summary{cursor:pointer}
+.sc{overflow-x:auto}
+</style></head><body><main>
+<h1>SPC → SFC ROM コンバータ</h1>
+<p class="s">SPCサウンドファイルを、スーパーファミコン実機（や各種エミュレータ）で再生できる LoROM 形式の .sfc に変換します。処理はすべてブラウザ内で完結します。</p>
+<div id="drop"><input id="f" type="file" accept=".spc" hidden><b>.spc ファイルをここにドロップ</b><br><span style="color:var(--mut)">またはクリックして選択</span></div>
+<p id="msg"></p>
+<div id="out" hidden>
+ <div class="card"><dl id="info"></dl><a id="dl" class="b">.sfc をダウンロード</a></div>
+</div>
+<details><summary>変換の仕組み</summary><div class="sc">
+<p>ROM は 128KB の LoROM。SNES 側が IPL 転送プロトコルで以下を送り込みます。</p>
+<p>① ステージA（$0200）：DSPレジスタ復元・タイマ設定・IPL無効化 → ② ステージB（$FFC0、拡張RAM領域）：残りの全RAM（$0100–$FFFF）をポート経由で受信し、最後に A/X/Y/PSW/SP を復元して元の PC へジャンプ → ③ ゼロページ（$02–$EF）は IPL で直接転送。</p>
+<p>制限：DSP内部状態（エンベロープ・再生位置）はSPCに含まれないため、再生中の音は次のキーオンから鳴り始めます。IPL ROM は無効のままです。</p></div></details>
+<script>
+const $=id=>document.getElementById(id);
+const nxt=l=>{const c=(l+2)&255;return c||1};
+const hx=(v,n=2)=>v.toString(16).toUpperCase().padStart(n,'0');
+function parse(u){
+ if(u.length<0x10180||!String.fromCharCode(...u.subarray(0,27)).startsWith('SNES-SPC700 Sound File Data'))throw Error('SPCファイルではありません（サイズまたはシグネチャ不正）');
+ const t=(o,n)=>u[0x23]==26?new TextDecoder('shift_jis').decode(u.subarray(o,o+n)).replace(/\0[\s\S]*$/,'').trim():'';
+ return{pc:u[0x25]|u[0x26]<<8,a:u[0x27],x:u[0x28],y:u[0x29],psw:u[0x2A],sp:u[0x2B],ram:u.slice(0x100,0x10100),dsp:u.slice(0x10100,0x10180),title:t(0x2E,32),game:t(0x4E,32),artist:t(0xB1,32)};
+}
+// 65816 ローダ生成
+function gen(tbl,fin,P){
+ const b=[],L={tbl},R=[],B=[];
+ const E=(...x)=>b.push(...x),lb=n=>L[n]=b.length,
+  br=(o,n)=>{E(o,0);B.push([b.length-1,n])},ref=(n,a=0)=>{R.push([b.length,n,a]);E(0,0)};
+ E(0x40);lb('reset'); // rti ($8000) / reset ($8001)
+ E(0x78,0x18,0xFB,0xC2,0x38,0xA2,0xFF,0x1F,0x9A,0xA9,0,0,0x5B,0xE2,0x20,
+   0xA9,0x8F,0x8D,0,0x21,0x9C,0,0x42,0x9C,0x0B,0x42,0x9C,0x0C,0x42,0xA9,0,0x48,0xAB,
+   0xC2,0x20,0xA9,0xAA,0xBB);
+ lb('w1');E(0xCD,0x40,0x21);br(0xD0,'w1');
+ E(0xE2,0x20,0xA2,0,0);
+ lb('blk');E(0xC2,0x20);
+ E(0xBD);ref('tbl',0);E(0x8D,0x42,0x21);
+ E(0xBD);ref('tbl',2);E(0x85,0x00);
+ E(0xBD);ref('tbl',5);E(0x85,0x03);
+ E(0xE2,0x20);
+ E(0xBD);ref('tbl',4);E(0x85,0x02);
+ E(0xA9,1,0x8D,0x41,0x21);
+ E(0xBD);ref('tbl',7);E(0x8D,0x40,0x21);
+ lb('w2');E(0xCD,0x40,0x21);br(0xD0,'w2');
+ E(0xDA,0x20);ref('send');E(0xFA,0xE8,0xE8,0xE8,0xE8,0xE8,0xE8,0xE8,0xE8,0xE0,24,0);br(0xD0,'blk');
+ // 実行コマンド（ステージAへ）
+ E(0xC2,0x20,0xA9,0x00,0x02,0x8D,0x42,0x21,0xE2,0x20,0x9C,0x41,0x21,0xA9,fin,0x8D,0x40,0x21);
+ lb('w3');E(0xCD,0x40,0x21);br(0xD0,'w3');
+ // 残りRAMのストリーム送信（バンク1, 2）
+ E(0xC2,0x20,0xA9,0,0x80,0x85,0,0x85,3,0xE2,0x20,0xA9,1,0x85,2,0x20);ref('send');
+ E(0xC2,0x20,0xA9,0,0x80,0x85,0,0xA9,0,0x7F,0x85,3,0xE2,0x20,0xA9,2,0x85,2,0x20);ref('send');
+ E(0xA9,P[0],0x8D,0x40,0x21,0xA9,P[1],0x8D,0x41,0x21,0xA9,P[2],0x8D,0x42,0x21,0xA9,P[3],0x8D,0x43,0x21,0x80,0xFE);
+ lb('send');E(0x64,5,0xA0,0,0);
+ lb('sl');E(0xB7,0,0x8D,0x41,0x21,0xA5,5,0x8D,0x40,0x21);
+ lb('sw');E(0xCD,0x40,0x21);br(0xD0,'sw');
+ E(0xE6,5,0xC8,0xC4,3);br(0xD0,'sl');E(0x60);
+ B.forEach(([i,n])=>{b[i]=(L[n]-i-1)&255});
+ R.forEach(([i,n,a])=>{const v=0x8000+L[n]+a;b[i]=v&255;b[i+1]=v>>8});
+ return{b,reset:0x8000+L.reset};
+}
+function build(s){
+ const r=s.ram,d=s.dsp;
+ // ステージA: SPC700 側 DSP復元＋I/O設定
+ const mkA=t=>[0xCD,0,0xD8,0xF2,0xF5,t&255,t>>8,0xC4,0xF3,0x3D,0x10,0xF6,
+  ...[0xFA,0xFB,0xFC,0xF8,0xF9].flatMap(p=>[0x8F,r[p],p]),
+  0x8F,r[0xF1]&7,0xF1,0x8F,0,0,0x8F,1,1,0x5F,0xC0,0xFF];
+ const tb=Array.from(d);tb[0x4C]=0;tb[0x5C]=0;tb[0x6C]=0x60;tb[0x7C]=0;
+ const A=mkA(0x200+mkA(0).length).concat(tb);
+ // ステージB: 全RAM受信＋レジスタ復元（$FFC0 に常駐、64バイト）
+ const Bc=[0x8D,0,0x7E,0xF4,0xD0,0xFC,0xE4,0xF5,0xD7,0,0xCB,0xF4,0xFC,0xD0,0xF3,0xAB,1,0xD0,0xED,
+  0x8F,0x4C,0xF2,0x8F,d[0x4C],0xF3,0x8F,0x6C,0xF2,0x8F,d[0x6C],0xF3,
+  0x8F,r[0],0,0x8F,r[1],1,0xCD,s.sp,0xBD,0xE8,s.psw,0x2D,0xCD,s.x,0x8D,s.y,0xE8,s.a,0x8E,0x5F,s.pc&255,s.pc>>8];
+ while(Bc.length<64)Bc.push(0);
+ const Z=Array.from(r.subarray(2,0xF0));
+ const blks=[{dest:0x200,data:A},{dest:0xFFC0,data:Bc},{dest:2,data:Z}];
+ blks.forEach((k,i)=>k.cmd=i?nxt(blks[i-1].data.length-1):0xCC);
+ const fin=nxt(Z.length-1),P=[r[0xF4],r[0xF5],r[0xF6],r[0xF7]];
+ const n0=gen(0,fin,P).b.length;
+ const code=gen(n0,fin,P);
+ const rom=new Uint8Array(0x20000);
+ rom.set(code.b,0);
+ let o=n0+24;
+ blks.forEach((k,i)=>{k.src=0x8000+o;rom.set(k.data,o);o+=k.data.length;
+  rom.set([k.dest&255,k.dest>>8,k.src&255,k.src>>8,0,k.data.length&255,k.data.length>>8,k.cmd],n0+i*8)});
+ rom.set(r.subarray(0x100,0x8100),0x8000);
+ rom.set(r.subarray(0x8100,0x10000),0x10000);
+ rom.set(Bc,0x10000+0xFFC0-0x8100); // $FFC0-$FFFF はステージB自身の内容を送る（上書きしても不変）
+ // ヘッダ
+ const tt=(s.title||s.game||'SPC PLAYER').replace(/[^\x20-\x7E]/g,' ').toUpperCase().slice(0,21).padEnd(21,' ');
+ for(let i=0;i<21;i++)rom[0x7FC0+i]=tt.charCodeAt(i);
+ rom.set([0x20,0,7,0,0,0x33,0],0x7FD5);
+ const v=(a,x)=>{rom[a]=x&255;rom[a+1]=x>>8};
+ [0x7FE4,0x7FE6,0x7FE8,0x7FEA,0x7FEE,0x7FF4,0x7FF8,0x7FFA,0x7FFE].forEach(a=>v(a,0x8000));
+ v(0x7FFC,code.reset);
+ rom[0x7FDC]=rom[0x7FDD]=0xFF;rom[0x7FDE]=rom[0x7FDF]=0;
+ let sum=0;for(const x of rom)sum+=x;sum&=0xFFFF;
+ v(0x7FDE,sum);v(0x7FDC,sum^0xFFFF);
+ return{rom,sum,code:n0,title:tt.trim()};
+}
+async function load(file){
+ const m=$('msg');m.className='';m.textContent='';$('out').hidden=true;
+ try{
+  const s=parse(new Uint8Array(await file.arrayBuffer()));
+  const r=build(s);
+  const url=URL.createObjectURL(new Blob([r.rom],{type:'application/octet-stream'}));
+  const name=file.name.replace(/\.spc$/i,'')+'.sfc';
+  $('dl').href=url;$('dl').download=name;
+  const row=(k,v)=>`<dt>${k}</dt><dd>${v}</dd>`;
+  const esc=x=>x.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  $('info').innerHTML=row('曲名',esc(s.title||'-'))+row('ゲーム',esc(s.game||'-'))+row('アーティスト',esc(s.artist||'-'))
+   +row('SPC700 レジスタ',`<span class="m">PC=$${hx(s.pc,4)} A=$${hx(s.a)} X=$${hx(s.x)} Y=$${hx(s.y)} PSW=$${hx(s.psw)} SP=$${hx(s.sp)}</span>`)
+   +row('出力',`${name}（${r.rom.length/1024} KB / LoROM）`)+row('チェックサム',`<span class="m">$${hx(r.sum,4)}</span>`);
+  $('out').hidden=false;m.className='ok';m.textContent='変換しました。エミュレータ等で動作確認してから実機（フラッシュカート）で使用してください。';
+ }catch(e){m.className='er';m.textContent='エラー: '+e.message}
+}
+const d=$('drop'),f=$('f');
+d.onclick=()=>f.click();f.onchange=()=>f.files[0]&&load(f.files[0]);
+d.ondragover=e=>{e.preventDefault();d.classList.add('on')};d.ondragleave=()=>d.classList.remove('on');
+d.ondrop=e=>{e.preventDefault();d.classList.remove('on');e.dataTransfer.files[0]&&load(e.dataTransfer.files[0])};
+</script></main></body></html>
